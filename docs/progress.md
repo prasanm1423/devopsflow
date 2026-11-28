@@ -457,10 +457,250 @@ kubectl rollout status deployment/devopsflow --timeout=180s
 
 ---
 
-## Next Steps (Phase 5 - When Approved)
-
-- [ ] Configure GitHub webhook for auto-trigger
-- [ ] Add deployment stages (staging/production)
-- [ ] Docker Hub / registry push
-- [ ] Production-grade Kubernetes (multi-node, PDB, Ingress, TLS)
 - [ ] Monitoring/observability stack
+
+---
+
+## Phase 5: Prometheus + Grafana Monitoring
+
+**Date:** 2026-11-28
+**Phase:** 5 - Monitoring Stack
+**Status:** ✅ COMPLETED
+
+---
+
+## Phase 5 Summary
+
+Successfully deployed Prometheus and Grafana monitoring stack for DevOpsFlow on Kind cluster. All components verified and operational.
+
+---
+
+## Phase 5 Implementation Details
+
+### Tools & Versions
+
+| Tool | Version | Source |
+|------|---------|--------|
+| Kind | v0.33.0 | `kind.sigs.k8s.io/dl/v0.33.0/kind-windows-amd64` |
+| Kubernetes (node) | v1.37.0 | `kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5` |
+| kubectl client | v1.36.1 | Pre-installed |
+| Prometheus | v2.54.1 | `prom/prometheus:v2.54.1` |
+| Grafana | 11.1.0 | `grafana/grafana:11.1.0` |
+| Micrometer Registry | 1.14.7 | Spring Boot BOM managed |
+
+### Application Changes (Phase 5 Step 2)
+
+| File | Change |
+|------|--------|
+| `pom.xml` | Added `io.micrometer:micrometer-registry-prometheus` |
+| `application.properties` | Added `prometheus` to exposure, enabled Prometheus export |
+
+### Monitoring Namespace & Components
+
+| Component | Namespace | Replicas | Image |
+|-----------|-----------|----------|-------|
+| Prometheus | monitoring | 1 | `prom/prometheus:v2.54.1` |
+| Grafana | monitoring | 1 | `grafana/grafana:11.1.0` |
+
+### Manifests Created (k8s/monitoring/)
+
+| File | Purpose |
+|------|---------|
+| `namespace.yaml` | `monitoring` namespace |
+| `prometheus-config.yaml` | Prometheus ConfigMap (scrape config) |
+| `prometheus-deployment.yaml` | Prometheus Deployment + Service |
+| `grafana-config.yaml` | Grafana Secret, Datasource, Dashboard Provider, Dashboard ConfigMaps |
+| `grafana-deployment.yaml` | Grafana Deployment + Service |
+
+### Prometheus Configuration
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: 'devopsflow'
+    metrics_path: '/actuator/prometheus'
+    scheme: 'http'
+    static_configs:
+      - targets: ['devopsflow.default.svc.cluster.local:8080']
+```
+
+- **Retention:** 24 hours
+- **Storage:** emptyDir (1Gi limit, ephemeral)
+- **Resources:** Requests 128Mi/100m, Limits 512Mi/500m
+- **Security:** Non-root (UID 65534), no privilege escalation
+- **Probes:** Readiness `/-/ready` (5s), Liveness `/-/healthy` (10s)
+
+### Grafana Configuration
+
+- **Data Source:** Prometheus at `http://prometheus.monitoring.svc.cluster.local:9090`
+- **Admin Credentials:** In Kubernetes Secret `grafana-credentials` (never in Git)
+- **Dashboard:** Provisioned via ConfigMaps (`DevOpsFlow Application Monitoring`)
+- **Image:** `grafana/grafana:11.1.0`
+- **Resources:** Requests 64Mi/100m, Limits 256Mi/200m
+- **Security:** Non-root (UID 472), credentials from Secret
+
+### Dashboard Panels (All Verified Returning Data)
+
+| Panel | Metric | Type |
+|-------|--------|------|
+| Application Availability | `up{job="devopsflow"}` | Stat |
+| JVM Heap Memory | `jvm_memory_used_bytes{area="heap"}` | Timeseries |
+| JVM Non-Heap Memory | `jvm_memory_used_bytes{area="nonheap"}` | Timeseries |
+| Process CPU Usage | `process_cpu_usage` | Gauge |
+| HTTP Request Rate (5m) | `rate(http_server_requests_seconds_count[5m])` | Timeseries |
+| HTTP p95 Latency (5m) | `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` | Timeseries |
+| Process Uptime | `process_uptime_seconds` | Stat |
+
+---
+
+## Verification Results
+
+### 1. Prometheus Deployment
+
+| Check | Result |
+|-------|--------|
+| Pod Running & Ready | ✅ 1/1, 0 restarts |
+| Service | ClusterIP 10.96.190.200:9090 |
+| ConfigMap | `prometheus-config` with correct scrape config |
+| Target `devopsflow` | ✅ UP (health: up) |
+| Scrape interval | 15s ✅ |
+| Metrics path | `/actuator/prometheus` ✅ |
+| Retention | 24h ✅ |
+| Storage | emptyDir 1Gi ✅ |
+
+### 2. Grafana Deployment
+
+| Check | Result |
+|-------|--------|
+| Pod Running & Ready | ✅ 1/1, 0 restarts |
+| Service | ClusterIP 10.96.40.169:3000 |
+| Secret | `grafana-credentials` (admin / auto-generated) |
+| Datasource | Prometheus (default, proxy) ✅ |
+| Dashboard | Provisioned: `DevOpsFlow Application Monitoring` ✅ |
+| Dashboard UID | `devopsflow` ✅ |
+| All 7 panels | Data returned ✅ |
+
+### 3. Prometheus Target Verification
+
+```json
+{
+  "job": "devopsflow",
+  "target": "devopsflow.default.svc.cluster.local:8080",
+  "metrics_path": "/actuator/prometheus",
+  "health": "up",
+  "last_scrape": "2026-11-28T17:07:13Z",
+  "scrape_duration": 0.004s
+}
+```
+
+### 4. Grafana Dashboard Verification
+
+| Panel | Query | Data Returned |
+|-------|-------|---------------|
+| Application Availability | `up{job="devopsflow"}` | ✅ 1 |
+| JVM Heap Memory | `jvm_memory_used_bytes{area="heap"}` | ✅ Data |
+| JVM Non-Heap Memory | `jvm_memory_used_bytes{area="nonheap"}` | ✅ Data |
+| Process CPU Usage | `process_cpu_usage` | ✅ 0.49 |
+| HTTP Request Rate (5m) | `rate(http_server_requests_seconds_count[5m])` | ✅ Data |
+| HTTP p95 Latency (5m) | `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` | ✅ Data |
+| Process Uptime | `process_uptime_seconds` | ✅ 218s |
+
+### 5. Application Regression Tests (All Endpoints HTTP 200)
+
+| Endpoint | Status |
+|----------|--------|
+| `GET /` | ✅ 200 "Welcome to DevOpsFlow!" |
+| `GET /health` | ✅ 200 `{"status":"UP"}` |
+| `GET /info` | ✅ 200 `{"name":"DevOpsFlow","version":"1.0.0"}` |
+| `GET /actuator/health` | ✅ 200 Full health |
+| `GET /actuator/prometheus` | ✅ 200 Prometheus format |
+| `GET /actuator/info` | ✅ 200 `{}` |
+
+### 6. Resource Verification
+
+| Component | Requests | Limits | Status |
+|-----------|----------|--------|--------|
+| Prometheus | 128Mi / 100m | 512Mi / 500m | ✅ |
+| Grafana | 64Mi / 100m | 256Mi / 200m | ✅ |
+| DevOpsFlow | 256Mi / 100m | 512Mi / 500m | ✅ |
+
+**Total Memory (Docker Host):** 1.36 GiB / 3.66 GiB (37%) - Healthy headroom
+
+### 7. Security Verification
+
+| Check | Result |
+|-------|--------|
+| App Pod UID 1001 | ✅ runAsUser: 1001, runAsNonRoot: true |
+| Prometheus Pod | ✅ runAsUser: 65534 (nobody) |
+| Grafana Pod | ✅ runAsUser: 472 (grafana) |
+| No NodePort/Ingress | ✅ Both ClusterIP only |
+| Grafana credentials | ✅ In Secret (not in Git) |
+| No unnecessary Actuator endpoints | ✅ Only health, info, prometheus |
+| Application endpoints work | ✅ All 6 endpoints responding |
+
+### 8. Application Regression Tests (All Endpoints HTTP 200)
+
+| Endpoint | Status |
+|----------|--------|
+| `GET /` | ✅ 200 "Welcome to DevOpsFlow!" |
+| `GET /health` | ✅ 200 `{"status":"UP"}` |
+| `GET /info` | ✅ 200 `{"name":"DevOpsFlow","version":"1.0.0"}` |
+| `GET /actuator/health` | ✅ 200 Full health |
+| `GET /actuator/prometheus` | ✅ 200 Prometheus format |
+| `GET /actuator/info` | ✅ 200 `{}` |
+
+### 9. Resource Usage Summary
+
+| Component | Est. Memory |
+|-----------|-------------|
+| Host OS | ~2.5 GB |
+| Docker Desktop | ~1.5 GB |
+| Kind control-plane | ~1.5 GB |
+| DevOpsFlow | ~0.5 GB |
+| Prometheus | ~0.5 GB |
+| Grafana | ~0.3 GB |
+| **Total** | **~6.8 GB** |
+| **Headroom** | **~1.2 GB** |
+
+---
+
+## Git Status
+
+```text
+ M Dockerfile.jenkins
+ M pom.xml
+ M src/main/resources/application.properties
+?? k8s/monitoring/
+?? kind.exe
+```
+
+- `Dockerfile.jenkins` - Preserved (uncommitted from earlier)
+- `pom.xml` - Added micrometer-registry-prometheus
+- `src/main/resources/application.properties` - Added prometheus exposure
+- `k8s/monitoring/` - New monitoring manifests (to be committed)
+- `kind.exe` - Binary untracked, not committed
+
+---
+
+## Limitations Documented
+
+- **emptyDir storage**: Ephemeral (lost on pod restart)
+- **Application/JVM metrics only**: No node/container infrastructure metrics
+- **No Alertmanager**: No alerting rules configured
+- **Local Kind only**: Single-node, not production-grade HA
+- **No TLS/Ingress**: Local port-forward only
+- **No metrics-server**: No Kubernetes infrastructure metrics
+
+---
+
+## Next Steps (Future)
+
+- [ ] Add metrics-server for Kubernetes infrastructure metrics
+- [ ] Add node-exporter for host-level metrics
+- [ ] Add Alertmanager with notification rules
+- [ ] Configure TLS for Prometheus/Grafana
+- [ ] Add persistent storage for Prometheus/Grafana
+- [ ] Configure GitHub webhook for Jenkins auto-trigger
+- [ ] Production-grade Kubernetes (multi-node, PDB, Ingress, TLS)

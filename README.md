@@ -372,3 +372,146 @@ kubectl port-forward svc/devopsflow 8081:8080
 | **Self-Healing** | Verified: Pod deletion triggers replacement, Service endpoint restored |
 
 > **Note:** This is a local Kind learning environment. It does not provide production-grade high availability, multi-node redundancy, or guaranteed zero downtime. For production, use managed Kubernetes (EKS, GKE, AKS), multiple replicas, pod disruption budgets, and proper ingress/TLS.
+
+## Monitoring (Prometheus + Grafana)
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         MONITORING STACK                                    │
+│                                                                              │
+│  ┌──────────────────┐    ┌──────────────────────┐    ┌──────────────────┐   │
+│  │  DEVOPSFLOW APP  │───▶│  PROMETHEUS          │───▶│  GRAFANA         │   │
+│  │  :8080           │    │  :9090               │    │  :3000           │   │
+│  │  /actuator/      │    │  15s scrape          │    │  7 panels        │   │
+│  │  prometheus      │    │  24h retention       │    │  Prometheus DS   │   │
+│  └──────────────────┘    └──────────┬───────────┘    └──────────────────┘   │
+│                                     │                                     │
+│                                     ▼                                     │
+│                            ┌──────────────────┐                           │
+│                            │  NAMESPACE       │                           │
+│                            │  monitoring      │                           │
+│                            └──────────────────┘                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Spring Boot application exposes Prometheus metrics at `/actuator/prometheus`
+- Prometheus scrapes metrics every 15 seconds, retains for 24 hours
+- Grafana connects to Prometheus as data source
+- Pre-provisioned dashboard: `DevOpsFlow Application Monitoring` (7 panels)
+- All components run in dedicated `monitoring` namespace
+
+### Prometheus Configuration
+
+- **Image:** `prom/prometheus:v2.54.1`
+- **Scrape interval:** 15 seconds
+- **Target:** `devopsflow.default.svc.cluster.local:8080/actuator/prometheus`
+- **Retention:** 24 hours
+- **Storage:** `emptyDir` (1Gi limit, ephemeral)
+- **Resources:** Requests 128Mi/100m, Limits 512Mi/500m
+- **Security:** Non-root (UID 65534), no privilege escalation
+- **Probes:** Readiness `/-/ready` (5s), Liveness `/-/healthy` (10s)
+- **Service:** ClusterIP on port 9090
+
+### Grafana Configuration
+
+- **Image:** `grafana/grafana:11.1.0`
+- **Data Source:** Prometheus at `http://prometheus.monitoring.svc.cluster.local:9090`
+- **Authentication:** Admin credentials in Kubernetes Secret (never in Git)
+- **Dashboard:** Provisioned via ConfigMaps (`DevOpsFlow Application Monitoring`)
+- **Resources:** Requests 64Mi/100m, Limits 256Mi/200m
+- **Security:** Non-root (UID 472), no privilege escalation
+- **Service:** ClusterIP on port 3000
+
+### Deploy Monitoring
+
+**Prerequisites:**
+- Kind cluster `devopsflow` running
+- DevOpsFlow application deployed
+- `kubectl` context set to `kind-devopsflow`
+
+**Deploy:**
+```powershell
+# Apply monitoring manifests
+kubectl apply -f k8s/monitoring/
+
+# Verify
+kubectl get pods -n monitoring
+kubectl rollout status -n monitoring deployment/prometheus --timeout=180s
+kubectl rollout status -n monitoring deployment/grafana --timeout=180s
+```
+
+**Access via Port-Forward:**
+```powershell
+# Prometheus (port 9090)
+kubectl port-forward -n monitoring svc/prometheus 9090:9090
+
+# Grafana (port 3000)
+kubectl port-forward -n monitoring svc/grafana 3000:3000
+```
+
+- Prometheus UI: http://localhost:9090
+- Grafana UI: http://localhost:3000 (admin / <password from Secret>)
+
+### Dashboard Panels
+
+| Panel | Metric | Type |
+|-------|--------|------|
+| Application Availability | `up{job="devopsflow"}` | Stat |
+| JVM Heap Memory | `jvm_memory_used_bytes{area="heap"}` | Timeseries |
+| JVM Non-Heap Memory | `jvm_memory_used_bytes{area="nonheap"}` | Timeseries |
+| Process CPU Usage | `process_cpu_usage` | Gauge |
+| HTTP Request Rate (5m) | `rate(http_server_requests_seconds_count[5m])` | Timeseries |
+| HTTP p95 Latency (5m) | `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` | Timeseries |
+| Process Uptime | `process_uptime_seconds` | Stat |
+
+### Resource Limits
+
+| Component | Requests | Limits |
+|-----------|----------|--------|
+| Prometheus | 128Mi / 100m | 512Mi / 500m |
+| Grafana | 64Mi / 100m | 256Mi / 200m |
+| DevOpsFlow | 256Mi / 100m | 512Mi / 500m |
+
+### Security Notes
+
+- Grafana credentials stored in Kubernetes Secret (`grafana-credentials`), **never in Git**
+- All containers run as non-root (Prometheus: 65534, Grafana: 472, App: 1001)
+- No NodePort, Ingress, or external exposure
+- Only necessary Actuator endpoints exposed (health, info, prometheus)
+
+### Limitations
+
+⚠️ **This is a local Kind learning environment:**
+- `emptyDir` storage is ephemeral (lost on pod restart)
+- Monitors application/JVM metrics only (no node/container infrastructure metrics)
+- No Alertmanager, no alerting rules
+- Single-node Kind cluster (no HA)
+- No TLS/Ingress for Prometheus/Grafana
+- Not production-grade
+
+### Local Access Commands
+
+```powershell
+# Prometheus
+kubectl port-forward -n monitoring svc/prometheus 9090:9090
+# http://localhost:9090
+
+# Grafana
+kubectl port-forward -n monitoring svc/grafana 3000:3000
+# http://localhost:3000 (admin / <password from Secret>)
+```
+
+### Resource Usage (8GB Laptop)
+
+| Component | Est. Memory |
+|-----------|-------------|
+| Host OS | ~2.5 GB |
+| Docker Desktop | ~1.5 GB |
+| Kind control-plane | ~1.5 GB |
+| DevOpsFlow | ~0.5 GB |
+| Prometheus | ~0.5 GB |
+| Grafana | ~0.3 GB |
+| **Total** | **~6.8 GB** |
+| **Headroom** | **~1.2 GB** |
