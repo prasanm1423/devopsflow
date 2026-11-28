@@ -2,13 +2,13 @@
 
 **Date:** 2026-11-28  
 **Phase:** 3 - GitHub + Jenkins CI Pipeline  
-**Status:** ✅ COMPLETED
+**Status:** 🟡 PARTIALLY COMPLETED - Local verification done, Jenkins pipeline execution pending
 
 ---
 
 ## Summary
 
-Successfully implemented CI/CD pipeline with Git initialization, Jenkins setup, and declarative pipeline. All verification steps passed.
+Implemented CI/CD pipeline with Git initialization, Jenkins setup, and declarative pipeline. Local build stages verified. Docker daemon connectivity from Jenkins container needs resolution on Windows. Actual Jenkins pipeline execution pending.
 
 ---
 
@@ -16,12 +16,12 @@ Successfully implemented CI/CD pipeline with Git initialization, Jenkins setup, 
 
 ### Files Created/Modified
 
-| File | Purpose |
-|------|---------|
-| `.gitignore` | Updated to include environment files |
-| `Jenkinsfile` | Declarative pipeline: Checkout → Build/Test → Build Docker Image |
-| `Dockerfile.jenkins` | Custom Jenkins image with Docker CLI installed |
-| `README.md` | Added Jenkins architecture, setup, and pipeline explanation |
+| File | Purpose | Status |
+|------|---------|--------|
+| `.gitignore` | Updated to include environment files | ✅ Committed |
+| `Jenkinsfile` | Declarative pipeline: Checkout → Build/Test → Build Docker Image | ✅ Committed (global prune removed) |
+| `Dockerfile.jenkins` | Custom Jenkins image with Docker CLI installed | ✅ Built |
+| `README.md` | Added Jenkins architecture, setup, and pipeline explanation | ✅ Committed |
 
 ### Git Repository
 
@@ -30,12 +30,15 @@ git init
 git add .
 git commit -m "Initial commit: DevOpsFlow Spring Boot application with Docker and Jenkins pipeline"
 # Commit: 9afc0fa (master branch)
+# Latest commit: faf37e6 (removed global prune, updated docs)
 ```
 
 **Files tracked (20 files):**
 - Source code, Docker files, Jenkinsfile, documentation
 - **NOT ignored:** Dockerfile, .dockerignore, Jenkinsfile, README.md, docs/progress.md
 - **Ignored:** target/, .mvn/wrapper/maven-wrapper.jar, IDE files, .env files
+
+**Git status:** ✅ Clean (no uncommitted changes)
 
 ---
 
@@ -70,7 +73,7 @@ docker run -d --name jenkins \
 
 **How it works on Windows:**
 - Docker Desktop runs a Linux VM with the Docker daemon
-- The socket `//var/run/docker.sock` is exposed to Windows via WSL2/VM integration
+- The socket is exposed via named pipe: `npipe:////./pipe/docker_engine`
 - Mounting it into Jenkins container gives Jenkins **full Docker daemon access**
 
 **Security implications:**
@@ -81,6 +84,8 @@ docker run -d --name jenkins \
   - Use dedicated build agents (not controller)
   - Rootless Docker / Podman
   - Restrict pipeline configuration permissions
+
+**Windows-specific issue:** The named pipe mount requires specific syntax that may need adjustment.
 
 ---
 
@@ -136,7 +141,6 @@ pipeline {
     post {
         success { echo "✅ Pipeline completed! Image: ${BUILT_IMAGE_TAG}" }
         failure { echo "❌ Pipeline failed!" }
-        always { sh 'docker image prune -f --filter "until=24h" || true' }
     }
 }
 ```
@@ -147,18 +151,22 @@ pipeline {
 - ✅ Tag calculated AFTER checkout (has GIT_COMMIT)
 - ✅ Semantic tag: `devopsflow-<branch>-<short-commit>`
 - ✅ JUnit reports archived for Jenkins UI
+- ✅ No global docker image prune (removed per review)
 
 ---
 
 ## Verification Results
 
-### 1. Git Repository
+### ✅ COMPLETED - Local Verification
+
+#### 1. Git Repository
 ```bash
 git init && git add . && git commit -m "Initial commit..."
 # ✅ 20 files committed, commit 9afc0fa
+# ✅ Clean working tree (no uncommitted changes)
 ```
 
-### 2. Maven Tests (Build and Test Stage)
+#### 2. Maven Tests (Build and Test Stage)
 ```bash
 ./mvnw clean test -B
 ```
@@ -168,7 +176,7 @@ BUILD SUCCESS
 ✅ PASS
 ```
 
-### 3. Docker Image Build (Build Docker Image Stage)
+#### 3. Docker Image Build (Build Docker Image Stage)
 ```bash
 docker build -t devopsflow-test-pipeline .
 ```
@@ -177,7 +185,7 @@ docker build -t devopsflow-test-pipeline .
 Image: devopsflow-test-pipeline:latest
 ```
 
-### 4. Custom Jenkins Image
+#### 4. Custom Jenkins Image
 ```bash
 docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
 ```
@@ -185,7 +193,7 @@ docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
 ✅ SUCCESS - Includes Docker CLI
 ```
 
-### 5. Jenkins Container
+#### 5. Jenkins Container Startup
 ```bash
 docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
   -v jenkins_home:/var/jenkins_home \
@@ -198,28 +206,55 @@ docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
 ✅ Docker CLI available inside container
 ```
 
+### 🟡 PENDING - Jenkins Pipeline Execution
+
+#### 6. Docker Daemon Connectivity from Jenkins
+```bash
+docker exec jenkins docker version
+```
+**Result:** ❌ NOT WORKING - Permission denied / Cannot connect to Docker daemon
+
+**Issue:** On Windows, Docker Desktop uses named pipe `npipe:////./pipe/docker_engine` not Unix socket `/var/run/docker.sock`. The mount `-v //var/run/docker.sock:/var/run/docker.sock` doesn't work with Windows named pipes.
+
+**Options to fix:**
+1. Use Docker Desktop's "Expose daemon on tcp://localhost:2375" setting + `DOCKER_HOST=tcp://host.docker.internal:2375` in container
+2. Use `docker run --privileged` with docker-in-docker (DinD) sidecar
+3. Use Jenkins agent on host (not in container) for Docker builds
+4. Use GitHub Actions / GitLab CI instead of local Jenkins
+
+#### 7. Actual Jenkins Pipeline Run
+**Status:** ❌ NOT EXECUTED
+
+**Required steps to execute:**
+1. Fix Docker daemon connectivity (see above)
+2. Push local Git repo to GitHub/GitLab (required for Jenkins SCM checkout)
+3. Create Pipeline job in Jenkins UI: "Pipeline script from SCM" → Git URL → `Jenkinsfile`
+4. Click "Build Now"
+5. Verify all 3 stages pass:
+   - Checkout
+   - Build and Test
+   - Build Docker Image
+
 ---
 
-## Pipeline Execution Notes
+## Making Local Repository Accessible to Jenkins (Without Public Push)
 
-**Source Checkout in Jenkins:**
-- The `checkout scm` step works when job is configured as "Pipeline script from SCM"
-- Jenkins clones the repository into workspace before running pipeline
-- Local Git repo must be pushed to a remote (GitHub, GitLab, etc.) for Jenkins to access
-- **Manual trigger used** (no webhooks/polling configured yet)
+| Option | Description | Pros | Cons |
+|--------|-------------|------|------|
+| **GitHub Private Repo** | Push to private GitHub repo, use PAT/SSH | Standard, webhooks work | Requires GitHub account |
+| **GitLab Self-Hosted** | Run GitLab locally, push there | Full control, local | More resources |
+| **Gitea** | Lightweight Git server in Docker | Low resource, simple | Manual setup |
+| **Local file:// protocol** | `checkout scm` with `file:///path/to/repo` | No remote needed | Jenkins must access host path |
+| **SSH to host** | Jenkins clones via `ssh://user@host/path` | Works with local Git | SSH keys, network config |
 
-**To run pipeline in Jenkins:**
-1. Create Pipeline job → "Pipeline script from SCM" → Git repo URL
-2. Credentials: add SSH key or token for private repos
-3. Script Path: `Jenkinsfile`
-4. Click "Build Now"
+**Recommended for local dev:** GitHub private repo (free) or Gitea in Docker.
 
 ---
 
 ## Documentation Updates
 
 - **README.md**: Added Jenkins architecture diagram, setup instructions, pipeline explanation, security notes
-- **docs/progress.md**: This file with actual results
+- **docs/progress.md**: This file with actual results and pending items
 
 ---
 
@@ -244,7 +279,7 @@ git init && git add . && git commit -m "Initial commit"
 # Jenkins custom image
 docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
 
-# Run Jenkins
+# Run Jenkins (Docker socket issue on Windows)
 docker volume create jenkins_home
 docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
   -v jenkins_home:/var/jenkins_home \
@@ -254,7 +289,7 @@ docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
 # Get admin password
 docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 
-# Pipeline stages manually
+# Pipeline stages manually (verified working)
 ./mvnw clean test -B          # Build and Test
 docker build -t devopsflow .  # Build Docker Image
 
@@ -270,15 +305,18 @@ docker volume rm jenkins_home
 - **Jenkins URL**: Must be configured in "Manage Jenkins → System → Jenkins URL" for CLI/API to work
 - **CSRF Protection**: Crumb required for API calls (Jenkins-Crumb header)
 - **Resource usage**: Jenkins ~1GB RAM, build ~500MB, fits in 8GB laptop
-- **Docker socket**: Use `//var/run/docker.sock` (double slash) on Windows Git Bash
+- **Docker socket**: Windows uses named pipes, not Unix sockets - needs alternative approach
 - **No webhooks/push** - manual trigger only per requirements
+- **Actual pipeline NOT executed** - Docker connectivity issue blocks it
 
 ---
 
-## Next Steps (Phase 4)
+## Next Steps (Phase 4 - When Approved)
 
-- [ ] Push to GitHub repository
+- [ ] Resolve Docker daemon connectivity from Jenkins container on Windows
+- [ ] Push to GitHub repository (private)
 - [ ] Configure GitHub webhook for auto-trigger
+- [ ] Execute actual Jenkins pipeline with all 3 stages passing
 - [ ] Add deployment stages (staging/production)
 - [ ] Docker Hub / registry push
 - [ ] Kubernetes manifests
