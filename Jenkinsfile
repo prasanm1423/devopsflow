@@ -29,29 +29,28 @@ pipeline {
     }
 
     stages {
-        stage('Checkout') {
-            steps {
-                // Checkout source code from Git
-                // In a real Jenkins job, this uses the SCM configuration
-                // For Pipeline script from SCM, this clones the repository
-                checkout scm
-            }
-        }
-
         stage('Build and Test') {
             steps {
                 // Make Maven Wrapper executable (in case permissions lost)
                 sh 'chmod +x ./mvnw'
 
                 // Run Maven clean test
+                // Set MAVEN_HOME to workspace root so mvnw finds .mvn/wrapper/maven-wrapper.jar
+                // Use maven.multiModuleProjectDirectory for correct resolution
                 // -B = batch mode (non-interactive, no progress bars)
                 // Tests are NOT skipped - pipeline fails if any test fails
-                sh './mvnw clean test -B'
+                sh '''
+                    MAVEN_HOME="${WORKSPACE}" \
+                    ./mvnw clean test -B \
+                    -Dmaven.multiModuleProjectDirectory="${WORKSPACE}"
+                '''
             }
             post {
                 always {
                     // Archive JUnit test reports for Jenkins UI
-                    junit '**/target/surefire-reports/*.xml'
+                    // allowEmptyResults: true avoids misleading secondary failure
+                    // when no reports exist (e.g., compile error before test phase)
+                    junit allowEmptyResults: true, testResults: '**/target/surefire-reports/*.xml'
                 }
             }
         }
