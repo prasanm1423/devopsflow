@@ -195,21 +195,6 @@ Built image: devopsflow-local-35c8b9f
 
 ---
 
-### ✅ COMPLETED - All Verification
-
-| Verification | Result |
-|--------------|--------|
-| Git repository initialized & pushed to GitHub | ✅ Private repo `prasanm1423/devopsflow` |
-| Maven wrapper JAR tracked in Git | ✅ Commit 74a49ca |
-| MAVEN_HOME fix for mvnw path resolution | ✅ Commit 35c8b9f |
-| Jenkins custom image with Docker CLI | ✅ Built and running |
-| Docker socket connectivity from Jenkins | ✅ Working (`--group-add 0`) |
-| Pipeline Build #3 - all 3 stages | ✅ SUCCESS |
-| 4 JUnit tests passing | ✅ Verified in Jenkins |
-| Docker image built and tagged | ✅ `devopsflow:latest` |
-
----
-
 ## Documentation Updates
 
 - **README.md**: Added Jenkins architecture diagram, setup instructions, pipeline explanation, security notes
@@ -271,10 +256,211 @@ docker volume rm jenkins_home
 
 ---
 
-## Next Steps (Phase 4 - When Approved)
+## Phase 4: Kubernetes Deployment (Kind)
+
+**Date:** 2026-11-28  
+**Phase:** 4 - Kubernetes Deployment  
+**Status:** ✅ COMPLETED
+
+---
+
+## Phase 4 Summary
+
+Successfully deployed DevOpsFlow to a local Kind cluster with full verification of endpoints, health probes, and Kubernetes self-healing.
+
+---
+
+## Phase 4 Implementation Details
+
+### Tools & Versions
+
+| Tool | Version | Source |
+|------|---------|--------|
+| Kind | v0.33.0 | `kind.sigs.k8s.io/dl/v0.33.0/kind-windows-amd64` |
+| Kubernetes (node) | v1.37.0 | `kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5` |
+| kubectl client | v1.36.1 | Pre-installed |
+| Docker image | `devopsflow:latest` | Built locally, SHA256: `ecb7602c10a4` |
+
+### Cluster Configuration
+
+```powershell
+# Create single-node cluster with specific image digest
+kind create cluster --name devopsflow \
+  --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
+# Load Docker image into Kind
+kind load docker-image devopsflow:latest --name devopsflow
+```
+
+### Manifests Created
+
+| File | Purpose |
+|------|---------|
+| `k8s/deployment.yaml` | Deployment with 1 replica, rolling update, health probes, security context |
+| `k8s/service.yaml` | ClusterIP Service on port 8080 |
+
+### Deployment Verification
+
+| Component | Status |
+|-----------|--------|
+| Kind cluster | ✅ `devopsflow` (v1.37.0) |
+| Deployment | ✅ 1/1 Ready, RollingUpdate |
+| Pod | ✅ Running, Ready, 0 restarts |
+| Service | ✅ ClusterIP 10.96.52.77:8080 |
+| Endpoints | ✅ Ready (10.244.0.x:8080) |
+
+---
+
+## Phase 4 Testing Results
+
+### Application Endpoint Tests (Before Recovery)
+
+| Endpoint | HTTP Status | Response | Pass/Fail |
+|----------|-------------|----------|-----------|
+| `GET /` | 200 | `Welcome to DevOpsFlow!` | ✅ PASS |
+| `GET /health` | 200 | `{"application":"DevOpsFlow","status":"UP"}` | ✅ PASS |
+| `GET /info` | 200 | `{"name":"DevOpsFlow","version":"1.0.0"}` | ✅ PASS |
+| `GET /actuator/health` | 200 | Full health with diskSpace, liveness, readiness, ping, ssl | ✅ PASS |
+| `GET /actuator/info` | 200 | `{}` (empty - no build metadata) | ✅ PASS |
+
+**Port-forward:** Local port 8081 (8080 occupied by Jenkins)
+**Application startup:** ~13.4 seconds
+
+### Health Probes & Logs
+
+- **Readiness probe:** 1 initial failure at ~10s (app starting), then success ✅
+- **Liveness probe:** No failures ✅
+- **Restart count:** 0 ✅
+- **Application logs:** Clean Spring Boot startup in 13.4s, Actuator endpoints exposed ✅
+
+### Kubernetes Self-Healing Test
+
+**Original Pod:** `devopsflow-57bb5f8c9f-l6ltw` (27m old)
+
+```powershell
+kubectl delete pod -l app=devopsflow
+pod "devopsflow-57bb5f8c9f-l6ltw" deleted
+```
+
+**Rollout:**
+```powershell
+kubectl rollout status deployment/devopsflow --timeout=180s
+deployment "devopsflow" successfully rolled out
+```
+
+**Replacement Pod:** `devopsflow-57bb5f8c9f-vpq6j`
+
+| Verification | Result |
+|--------------|--------|
+| New Pod created | ✅ `devopsflow-57bb5f8c9f-vpq6j` |
+| Running & Ready | ✅ 1/1 |
+| Deployment 1/1 available | ✅ |
+| Service endpoint updated | ✅ 10.244.0.6:8080 |
+| Restart count | ✅ 0 |
+
+### Application Endpoint Tests (After Recovery)
+
+| Endpoint | HTTP Status | Response | Pass/Fail |
+|----------|-------------|----------|-----------|
+| `GET /` | 200 | `Welcome to DevOpsFlow!` | ✅ PASS |
+| `GET /health` | 200 | `{"application":"DevOpsFlow","status":"UP"}` | ✅ PASS |
+| `GET /info` | 200 | `{"name":"DevOpsFlow","version":"1.0.0"}` | ✅ PASS |
+| `GET /actuator/health` | 200 | Full health (UP) | ✅ PASS |
+| `GET /actuator/info` | 200 | `{}` (empty) | ✅ PASS |
+
+**Port-forward interruption:** Terminated during pod replacement; restarted on 8081 and re-tested ✅
+
+---
+
+## Phase 4 Final Status
+
+| Component | Status |
+|-----------|--------|
+| Deployment | ✅ 1/1 Ready, 0 restarts |
+| Pod (new) | ✅ `devopsflow-57bb5f8c9f-vpq6j` Running, Ready |
+| Service | ✅ ClusterIP 10.96.52.77:8080 |
+| Endpoints | ✅ 10.244.0.6:8080 |
+| App accessible | ✅ All 5 endpoints pass |
+| Self-healing | ✅ Pod recreated, endpoints restored, 0 restarts |
+
+---
+
+## Manifest Validation
+
+```powershell
+kubectl apply --dry-run=client -f k8s/
+# deployment.apps/devopsflow created (dry run)
+# service/devopsflow created (dry run)
+```
+
+---
+
+## Maven Test Verification
+
+```powershell
+.\mvnw.cmd clean test
+# Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+# BUILD SUCCESS
+```
+
+---
+
+## Kubernetes Verification
+
+```powershell
+kubectl get deployment devopsflow
+# NAME         READY   UP-TO-DATE   AVAILABLE   AGE
+# devopsflow   1/1     1            1           31m
+
+kubectl get pods -l app=devopsflow
+# NAME                          READY   STATUS    RESTARTS   AGE
+# devopsflow-57bb5f8c9f-vpq6j   1/1     Running   0          3m46s
+
+kubectl get service devopsflow
+# NAME         TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)    AGE
+# devopsflow   ClusterIP   10.96.52.77   <none>        8080/TCP   31m
+
+kubectl get endpoints devopsflow
+# NAME         ENDPOINTS         AGE
+# devopsflow   10.244.0.6:8080   31m
+
+kubectl rollout status deployment/devopsflow --timeout=180s
+# deployment "devopsflow" successfully rolled out
+```
+
+---
+
+## Git Status
+
+```text
+ M Dockerfile.jenkins
+?? k8s/
+?? kind.exe
+```
+
+- `Dockerfile.jenkins` - Uncommitted modification preserved
+- `k8s/` - New Kubernetes manifests (untracked, to be committed)
+- `kind.exe` - Binary for cluster operations (untracked, not committed)
+
+---
+
+## Notes
+
+- **Kind v0.33.0** with **Kubernetes v1.37.0** (kubectl v1.36.1 client - compatible skew)
+- **Application startup:** ~13.4 seconds
+- **Readiness probe:** Initial failure during startup (expected), then success
+- **Port-forward:** Used local port 8081 (8080 occupied by Jenkins)
+- **Self-healing:** Verified - Pod replacement restores service endpoint automatically
+- **Local learning environment:** Not production-grade HA; no multi-node, no PDB, no ingress/TLS
+- **`/actuator/info` returns `{}`** - no build metadata populated
+- **Dockerfile.jenkins** modification preserved (uncommitted)
+
+---
+
+## Next Steps (Phase 5 - When Approved)
 
 - [ ] Configure GitHub webhook for auto-trigger
 - [ ] Add deployment stages (staging/production)
 - [ ] Docker Hub / registry push
-- [ ] Kubernetes manifests
+- [ ] Production-grade Kubernetes (multi-node, PDB, Ingress, TLS)
 - [ ] Monitoring/observability stack

@@ -282,3 +282,93 @@ Run all tests:
 ```
 
 Tests use JUnit 5 with MockMvc for controller testing.
+
+## Kubernetes Deployment (Kind)
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        KUBERNETES DEPLOYMENT                                │
+│                                                                              │
+│  ┌──────────────────┐    ┌──────────────────────┐    ┌──────────────────┐   │
+│  │  DOCKER IMAGE    │───▶│  KIND CLUSTER        │───▶│  SERVICE         │   │
+│  │  devopsflow:     │    │  (1 control-plane)   │    │  ClusterIP       │   │
+│  │  latest          │    │  devopsflow:latest   │    │  8080/TCP        │   │
+│  └──────────────────┘    │                      │    └────────┬─────────┘   │
+│                          │  • Deployment (1)    │             │             │
+│                          │  • Readiness/Liveness│             │             │
+│                          │    probes            │             │             │
+│                          │  • Non-root (UID 1001)            │             │
+│                          └──────────────────────┘             │             │
+│                                                                              │
+│  External access via: kubectl port-forward svc/devopsflow 8081:8080        │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Spring Boot application packaged as a Docker image (`devopsflow:latest`)
+- Local Kind cluster running Kubernetes v1.37.0
+- Deployment manages one application replica with rolling updates
+- ClusterIP Service exposes the application internally on port 8080
+- Readiness and liveness probes use `/actuator/health`
+- Container runs as non-root (UID 1001) with dropped capabilities
+
+### Kubernetes Deployment Instructions
+
+**Prerequisites:**
+- Docker image `devopsflow:latest` built and available locally
+- Kind cluster created (see below)
+- Image loaded into Kind
+
+**Cluster Setup (one-time):**
+```powershell
+# Create Kind cluster (only if not already created)
+kind create cluster --name devopsflow --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
+# Load Docker image into Kind
+kind load docker-image devopsflow:latest --name devopsflow
+```
+
+**Deploy Application:**
+```powershell
+# Apply Kubernetes manifests
+kubectl apply -f k8s/
+
+# Wait for rollout to complete
+kubectl rollout status deployment/devopsflow --timeout=180s
+
+# Verify deployment
+kubectl get pods -l app=devopsflow
+kubectl get services devopsflow
+```
+
+**Access Application:**
+```powershell
+# Port-forward Service (port 8081 used locally because 8080 is occupied by Jenkins)
+kubectl port-forward svc/devopsflow 8081:8080
+```
+
+> **Note:** The cluster creation command is for initial setup only. If the cluster already exists, skip to loading the image and applying manifests. The Kubernetes Service itself runs on port 8080; port 8081 is used locally only because port 8080 was occupied by Jenkins on the host.
+
+### Endpoint Testing
+
+| Endpoint | URL (via port-forward) | Description |
+|----------|------------------------|-------------|
+| `GET /` | `http://localhost:8081/` | Welcome message |
+| `GET /health` | `http://localhost:8081/health` | Simple health check |
+| `GET /info` | `http://localhost:8081/info` | Application name and version |
+| `GET /actuator/health` | `http://localhost:8081/actuator/health` | Detailed health status |
+| `GET /actuator/info` | `http://localhost:8081/actuator/info` | Application info (empty `{}` - no build metadata) |
+
+### Kubernetes Features Implemented
+
+| Feature | Configuration |
+|---------|---------------|
+| **Deployment** | 1 replica, RollingUpdate (maxSurge: 1, maxUnavailable: 0) |
+| **Service** | ClusterIP, port 8080, selector `app=devopsflow` |
+| **Resources** | Requests: 256Mi/100m, Limits: 512Mi/500m |
+| **Security** | Non-root (UID 1001), capabilities dropped, no privilege escalation |
+| **Health Probes** | Readiness: /actuator/health (delay 10s, period 10s), Liveness: /actuator/health (delay 30s, period 20s) |
+| **Self-Healing** | Verified: Pod deletion triggers replacement, Service endpoint restored |
+
+> **Note:** This is a local Kind learning environment. It does not provide production-grade high availability, multi-node redundancy, or guaranteed zero downtime. For production, use managed Kubernetes (EKS, GKE, AKS), multiple replicas, pod disruption budgets, and proper ingress/TLS.
