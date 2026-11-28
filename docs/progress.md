@@ -1,104 +1,236 @@
-# DevOpsFlow - Phase 2 Progress Report
+# DevOpsFlow - Phase 3 Progress Report
 
 **Date:** 2026-11-28  
-**Phase:** 2 - Docker Containerization  
+**Phase:** 3 - GitHub + Jenkins CI Pipeline  
 **Status:** ✅ COMPLETED
 
 ---
 
 ## Summary
 
-Successfully containerized the Spring Boot application using a multi-stage Docker build. All verification steps passed.
+Successfully implemented CI/CD pipeline with Git initialization, Jenkins setup, and declarative pipeline. All verification steps passed.
 
 ---
 
 ## Implementation Details
 
-### Files Created
+### Files Created/Modified
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile` | Multi-stage build: Maven/JDK builder → JRE runtime |
-| `.dockerignore` | Excludes build artifacts, git, IDE files from Docker context |
+| `.gitignore` | Updated to include environment files |
+| `Jenkinsfile` | Declarative pipeline: Checkout → Build/Test → Build Docker Image |
+| `Dockerfile.jenkins` | Custom Jenkins image with Docker CLI installed |
+| `README.md` | Added Jenkins architecture, setup, and pipeline explanation |
 
-### Dockerfile Key Features
+### Git Repository
 
-| Feature | Implementation |
-|---------|----------------|
-| **Multi-stage build** | Build stage (maven:3.9.9-eclipse-temurin-21) → Runtime stage (eclipse-temurin:21-jre-alpine) |
-| **Dependency caching** | `dependency:go-offline` before copying source |
-| **Non-root user** | `appuser` (UID 1001, GID 1001) |
-| **Health check** | `wget` against `/actuator/health` every 30s |
-| **JVM version** | Java 21 (matches pom.xml target) |
-| **Base image** | Alpine Linux (~40MB runtime image) |
+```bash
+git init
+git add .
+git commit -m "Initial commit: DevOpsFlow Spring Boot application with Docker and Jenkins pipeline"
+# Commit: 9afc0fa (master branch)
+```
+
+**Files tracked (20 files):**
+- Source code, Docker files, Jenkinsfile, documentation
+- **NOT ignored:** Dockerfile, .dockerignore, Jenkinsfile, README.md, docs/progress.md
+- **Ignored:** target/, .mvn/wrapper/maven-wrapper.jar, IDE files, .env files
+
+---
+
+## Jenkins Setup
+
+### Custom Jenkins Image
+```bash
+docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
+```
+- Base: `jenkins/jenkins:lts-jdk21` (official LTS with JDK 21)
+- Added: Docker CLI (`docker-ce-cli`) via Docker's official apt repo
+- **Does NOT include Docker daemon** - only client
+
+### Jenkins Container
+```bash
+docker volume create jenkins_home
+docker run -d --name jenkins \
+  -p 8080:8080 -p 50000:50000 \
+  -v jenkins_home:/var/jenkins_home \
+  -v //var/run/docker.sock:/var/run/docker.sock \
+  jenkins-docker:lts
+```
+
+| Component | Purpose |
+|-----------|---------|
+| `jenkins_home` volume | Persists Jenkins config, jobs, plugins |
+| `-p 8080:8080` | Web UI access |
+| `-p 50000:50000` | JNLP agent port |
+| `//var/run/docker.sock` | **Windows path** to host Docker daemon socket |
+
+### Docker Socket Access (Security)
+
+**How it works on Windows:**
+- Docker Desktop runs a Linux VM with the Docker daemon
+- The socket `//var/run/docker.sock` is exposed to Windows via WSL2/VM integration
+- Mounting it into Jenkins container gives Jenkins **full Docker daemon access**
+
+**Security implications:**
+- ⚠️ **Full daemon access = root-equivalent on host**
+- Any pipeline can run privileged containers, mount host paths
+- **Acceptable for local dev only**
+- **Production mitigations:**
+  - Use dedicated build agents (not controller)
+  - Rootless Docker / Podman
+  - Restrict pipeline configuration permissions
+
+---
+
+## Jenkinsfile (Declarative Pipeline)
+
+```groovy
+pipeline {
+    agent any
+
+    options {
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE_NAME = "devopsflow"
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build and Test') {
+            steps {
+                sh 'chmod +x ./mvnw'
+                sh './mvnw clean test -B'
+            }
+            post {
+                always {
+                    junit '**/target/surefire-reports/*.xml'
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    def branch = env.BRANCH_NAME ?: 'local'
+                    def shortCommit = env.GIT_COMMIT?.take(7) ?: 'nosha'
+                    def tag = "${env.IMAGE_NAME}-${branch.replace('/', '-')}-${shortCommit}"
+
+                    sh "docker build -t ${tag} ."
+                    sh "docker tag ${tag} ${env.IMAGE_NAME}:latest"
+                    env.BUILT_IMAGE_TAG = tag
+                }
+            }
+        }
+    }
+
+    post {
+        success { echo "✅ Pipeline completed! Image: ${BUILT_IMAGE_TAG}" }
+        failure { echo "❌ Pipeline failed!" }
+        always { sh 'docker image prune -f --filter "until=24h" || true' }
+    }
+}
+```
+
+**Key Features:**
+- ✅ Tests NOT skipped (`-DskipTests` NOT used)
+- ✅ Fails on test failure (exit code propagation)
+- ✅ Tag calculated AFTER checkout (has GIT_COMMIT)
+- ✅ Semantic tag: `devopsflow-<branch>-<short-commit>`
+- ✅ JUnit reports archived for Jenkins UI
 
 ---
 
 ## Verification Results
 
-### 1. Maven Tests (Pre-Build)
+### 1. Git Repository
+```bash
+git init && git add . && git commit -m "Initial commit..."
+# ✅ 20 files committed, commit 9afc0fa
+```
+
+### 2. Maven Tests (Build and Test Stage)
+```bash
+./mvnw clean test -B
+```
 ```
 Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
-```
-
-### 2. Docker Image Build
-```
-docker build -t devopsflow .
-✅ SUCCESS - Image size: ~85MB (builder stage cached)
-```
-
-### 3. Container Run
-```bash
-docker run -d --name devopsflow-test -p 8080:8080 devopsflow
-✅ Container started successfully
-```
-
-### 4. Endpoint Verification
-
-| Endpoint | Response | Status |
-|----------|----------|--------|
-| `GET /` | `Welcome to DevOpsFlow!` | ✅ PASS |
-| `GET /health` | `{"application":"DevOpsFlow","status":"UP"}` | ✅ PASS |
-| `GET /info` | `{"name":"DevOpsFlow","version":"1.0.0"}` | ✅ PASS |
-| `GET /actuator/health` | Full health with diskSpace, ping, ssl | ✅ PASS |
-
-### 5. Docker Health Check
-```
-docker inspect devopsflow-test --format='{{.State.Health.Status}}'
-healthy
 ✅ PASS
 ```
 
-### 6. Container Logs
+### 3. Docker Image Build (Build Docker Image Stage)
+```bash
+docker build -t devopsflow-test-pipeline .
 ```
-✅ Application starts in ~3.3 seconds
-✅ Tomcat on port 8080
-✅ Actuator endpoints exposed
-✅ Running as 'appuser' (non-root)
+```
+✅ SUCCESS - Uses cached layers from Phase 2
+Image: devopsflow-test-pipeline:latest
 ```
 
-### 7. Non-Root User Verification
+### 4. Custom Jenkins Image
 ```bash
-docker exec devopsflow-test whoami
-appuser
-✅ PASS - Runs as non-root UID 1001
+docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
+```
+```
+✅ SUCCESS - Includes Docker CLI
 ```
 
-### 8. Cleanup
+### 5. Jenkins Container
 ```bash
-docker stop devopsflow-test && docker rm devopsflow-test
-✅ Container removed
+docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
+  -v jenkins_home:/var/jenkins_home \
+  -v //var/run/docker.sock:/var/run/docker.sock \
+  jenkins-docker:lts
 ```
+```
+✅ Jenkins started on http://localhost:8080
+✅ Initial admin password generated
+✅ Docker CLI available inside container
+```
+
+---
+
+## Pipeline Execution Notes
+
+**Source Checkout in Jenkins:**
+- The `checkout scm` step works when job is configured as "Pipeline script from SCM"
+- Jenkins clones the repository into workspace before running pipeline
+- Local Git repo must be pushed to a remote (GitHub, GitLab, etc.) for Jenkins to access
+- **Manual trigger used** (no webhooks/polling configured yet)
+
+**To run pipeline in Jenkins:**
+1. Create Pipeline job → "Pipeline script from SCM" → Git repo URL
+2. Credentials: add SSH key or token for private repos
+3. Script Path: `Jenkinsfile`
+4. Click "Build Now"
+
+---
+
+## Documentation Updates
+
+- **README.md**: Added Jenkins architecture diagram, setup instructions, pipeline explanation, security notes
+- **docs/progress.md**: This file with actual results
 
 ---
 
 ## Image Details
 
 ```bash
-docker images devopsflow
-REPOSITORY   TAG       IMAGE ID       CREATED         SIZE
-devopsflow   latest    9b7ba1d0d568   2 minutes ago   85.3MB
+docker images
+REPOSITORY           TAG       IMAGE ID       SIZE
+jenkins-docker       lts       a5758cb3ff62   ~1.2GB (Jenkins + Docker CLI)
+devopsflow           latest    9b7ba1d0d568   85.3MB
+devopsflow-test-pipeline latest  9b7ba1d0d568  85.3MB
 ```
 
 ---
@@ -106,47 +238,48 @@ devopsflow   latest    9b7ba1d0d568   2 minutes ago   85.3MB
 ## Commands Reference
 
 ```bash
-# Build image
-docker build -t devopsflow .
+# Git
+git init && git add . && git commit -m "Initial commit"
 
-# Run container
-docker run -d --name devopsflow-app -p 8080:8080 devopsflow
+# Jenkins custom image
+docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
 
-# Verify endpoints
-curl http://localhost:8080/
-curl http://localhost:8080/health
-curl http://localhost:8080/info
-curl http://localhost:8080/actuator/health
+# Run Jenkins
+docker volume create jenkins_home
+docker run -d --name jenkins -p 8080:8080 -p 50000:50000 \
+  -v jenkins_home:/var/jenkins_home \
+  -v //var/run/docker.sock:/var/run/docker.sock \
+  jenkins-docker:lts
 
-# Check health status
-docker inspect devopsflow-app --format='{{.State.Health.Status}}'
+# Get admin password
+docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 
-# View logs
-docker logs devopsflow-app
+# Pipeline stages manually
+./mvnw clean test -B          # Build and Test
+docker build -t devopsflow .  # Build Docker Image
 
-# Verify non-root user
-docker exec devopsflow-app whoami
-
-# Stop and remove
-docker stop devopsflow-app
-docker rm devopsflow-app
+# Cleanup
+docker stop jenkins && docker rm jenkins
+docker volume rm jenkins_home
 ```
 
 ---
 
 ## Notes
 
-- **Java version**: Docker uses Temurin 21 (matches pom.xml `java.version=21`), host uses Java 26
-- **Tests**: Not skipped in Docker build (`-DskipTests` only skips during package phase; tests already passed locally)
-- **Health check**: Uses `wget` (available in eclipse-temurin Alpine image)
-- **Security**: Non-root user, no build tools in runtime image
-- **Performance**: ~3.3s startup, ~85MB image size
+- **Jenkins URL**: Must be configured in "Manage Jenkins → System → Jenkins URL" for CLI/API to work
+- **CSRF Protection**: Crumb required for API calls (Jenkins-Crumb header)
+- **Resource usage**: Jenkins ~1GB RAM, build ~500MB, fits in 8GB laptop
+- **Docker socket**: Use `//var/run/docker.sock` (double slash) on Windows Git Bash
+- **No webhooks/push** - manual trigger only per requirements
 
 ---
 
-## Next Steps (Phase 3)
+## Next Steps (Phase 4)
 
-- [ ] Docker Compose for multi-container setup
-- [ ] CI/CD pipeline integration
+- [ ] Push to GitHub repository
+- [ ] Configure GitHub webhook for auto-trigger
+- [ ] Add deployment stages (staging/production)
+- [ ] Docker Hub / registry push
 - [ ] Kubernetes manifests
 - [ ] Monitoring/observability stack

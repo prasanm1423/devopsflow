@@ -86,10 +86,5 @@ pipeline {
         failure {
             echo "❌ Pipeline failed!"
         }
-        always {
-            // Clean up dangling images from this build only
-            // (images with no tag, created during this build)
-            sh 'docker image prune -f --filter "until=24h" || true'
-        }
     }
 }

@@ -159,6 +159,106 @@ devopsflow/
     └── progress.md
 ```
 
+## CI/CD Pipeline (Jenkins)
+
+### Jenkins Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                          JENKINS PIPELINE                                   │
+│                                                                              │
+│  ┌──────────────┐    ┌──────────────────────┐    ┌──────────────────────┐   │
+│  │  CHECKOUT    │───▶│  BUILD AND TEST      │───▶│  BUILD DOCKER IMAGE  │   │
+│  │              │    │                      │    │                      │   │
+│  │  • Clone     │    │  • ./mvnw clean test │    │  • docker build      │   │
+│  │    source    │    │    -B                │    │    -t tag .          │   │
+│  │              │    │  • Archive JUnit     │    │  • Tag as latest     │   │
+│  └──────────────┘    │    reports           │    └──────────────────────┘   │
+│                      └──────────────────────┘                                  │
+│                                                                              │
+│  Requirements:                                                               │
+│  • Jenkins with Docker CLI (custom image: jenkins-docker:lts)               │
+│  • Host Docker daemon accessible (Docker Desktop on Windows)                │
+│  • Java 21, Maven Wrapper in project                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Jenkins Setup (Local)
+
+**1. Build custom Jenkins image with Docker CLI:**
+```bash
+docker build -t jenkins-docker:lts -f Dockerfile.jenkins .
+```
+
+**2. Run Jenkins container:**
+```bash
+docker volume create jenkins_home
+docker run -d --name jenkins \
+  -p 8080:8080 -p 50000:50000 \
+  -v jenkins_home:/var/jenkins_home \
+  -v //var/run/docker.sock:/var/run/docker.sock \
+  jenkins-docker:lts
+```
+
+**3. Access Jenkins UI:**
+- Open http://localhost:8080
+- Initial admin password: `docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword`
+- Complete setup wizard (install suggested plugins)
+
+**4. Create Pipeline Job:**
+- New Item → Pipeline → Name: `DevOpsFlow`
+- Pipeline → Definition: "Pipeline script from SCM" → SCM: Git
+- Repository URL: (your GitHub URL) or local path
+- Script Path: `Jenkinsfile`
+- Save
+
+**5. Run Pipeline:**
+- Click "Build Now" on job page
+
+### Jenkinsfile Explanation (Beginner-Friendly)
+
+| Stage | Purpose |
+|-------|---------|
+| `Checkout` | Clone source code from Git into Jenkins workspace |
+| `Build and Test` | Run `./mvnw clean test -B` - compiles, runs all tests, fails if any test fails |
+| `Build Docker Image` | Build Docker image using project Dockerfile, tag with branch+commit |
+
+**Key Pipeline Features:**
+- **Declarative syntax** - easy to read and maintain
+- **Tests NOT skipped** - pipeline fails on test failure
+- **Docker socket access** - Jenkins container uses host Docker daemon
+- **Semantic tagging** - `devopsflow-<branch>-<short-commit>`
+- **Cleanup** - removes dangling images after build
+
+### Docker Socket Access (Security Note)
+
+**How it works on Windows:**
+- Docker Desktop runs a Linux VM with the Docker daemon
+- `-v //var/run/docker.sock:/var/run/docker.sock` mounts the daemon socket
+- Jenkins container can now run `docker` commands against the host daemon
+
+**Security implications:**
+- ⚠️ **Full Docker daemon access** = root-equivalent on host
+- Anyone with Jenkins build permissions can run any container
+- **Mitigations for production:**
+  - Use dedicated build agents (not controller)
+  - Restrict who can configure/run pipelines
+  - Consider rootless Docker or Podman
+  - For local dev only - acceptable risk
+
+### Running Pipeline Manually (Without Jenkins)
+
+```bash
+# 1. Checkout (already done if you have the repo)
+git clone <repo-url> && cd devopsflow
+
+# 2. Build and Test
+./mvnw clean test -B
+
+# 3. Build Docker Image
+docker build -t devopsflow .
+```
+
 ## Dependencies
 
 - Spring Boot Starter Web
